@@ -3,7 +3,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import sympy as sp
 
-x, y = sp.symbols('x y')        # Sympy symbols for auto-differentiation
+x, y = sp.symbols('x y')     
 
 num_calls_to_class = 0
 
@@ -490,8 +490,8 @@ class Simplex_Noise:
 
         freq_spectrum = fBm_map *(k ** -(H + 1))
         freq_spectrum[0, 0] = 0.0  # zero out frequency 0 component
-        freq_gradient_x = freq_spectrum * (1j * kx)
-        freq_gradient_y = freq_spectrum * (1j * ky)
+        freq_gradient_x = freq_spectrum * (1j * kx * 2 * cp.pi)
+        freq_gradient_y = freq_spectrum * (1j * ky * 2 * cp.pi)
 
 
         fBm_map = cp.fft.ifft2(freq_spectrum).real
@@ -531,6 +531,36 @@ class Simplex_Noise:
         fbm_gradient_y = cp.fft.ifft2(freq_gradient_y).real
         self.gradientmap = cp.stack([fbm_gradient_x, fbm_gradient_y], axis=-1)
 
+    def fBm_diffusion(self, alpha=1.5, diffusivity=1.0, time=1.0):
+        nmap = self.get_NoiseMap()
+        self.get_GradientMap()
+        sizex, sizey = nmap.shape
+
+        kx = 2 * cp.pi * cp.fft.fftfreq(sizex)
+        ky = 2 * cp.pi * cp.fft.fftfreq(sizey)
+        kx, ky = cp.meshgrid(kx, ky)
+        k = cp.sqrt(kx**2 + ky**2)
+        # k[0, 0] = 1.0  # avoid division by zero
+
+        diffusion_filter = cp.exp(-diffusivity * time * (k**alpha))
+
+        fBm_map = cp.fft.fft2(nmap)
+
+        freq_spectrum = fBm_map * diffusion_filter
+        #freq_spectrum[0, 0] = 0.0  # zero out frequency 0 component
+        freq_gradient_x = freq_spectrum * (1j * kx)
+        freq_gradient_y = freq_spectrum * (1j * ky)
+
+        diffusion_map = cp.fft.ifft2(freq_spectrum).real
+        self.noisemap = diffusion_map
+        #self.noisemap += fBm_map # (fBm_map * cp.max(self.noisemap)) / cp.max(fBm_map)
+
+        freq_gradient_x = freq_spectrum * (1j * kx)
+        freq_gradient_y = freq_spectrum * (1j * ky)
+        fbm_gradient_x = cp.fft.ifft2(freq_gradient_x).real
+        fbm_gradient_y = cp.fft.ifft2(freq_gradient_y).real
+        self.gradientmap = cp.stack([fbm_gradient_x, fbm_gradient_y], axis=-1)
+
     def finite_difference_Gradient_Calc(self):
         noise = self.get_NoiseMap()
 
@@ -563,8 +593,7 @@ class Simplex_Noise:
         # The previous normal map is no longer valid.
         self.normalmap = None
 
-        return self.gradientmap
-        
+        return self.gradientmap   
 
 def basic_fBm():
     """Prebuilt basic noise function"""
@@ -800,7 +829,7 @@ def Complexer_Wrapper (seed, frequency, function, octaves, fBm_bias_func, FM = 1
 
     plt.show()
 
-def fake_fBm_wrapper(seed, function, Hurst, variance, octaves=0, allow_light=True):
+def add_fBm_wrapper(seed, function, Hurst, variance, octaves=0, allow_light=True):
     res = 2             # Resolution. Heavily impacts performance
     freq = 800
     start_x = -500      # Graph size
@@ -814,16 +843,41 @@ def fake_fBm_wrapper(seed, function, Hurst, variance, octaves=0, allow_light=Tru
 
     noise_func = Simplex_Noise(1 / freq, amplitude, start_x, stop_x, start_y, stop_y, resolution, seed, function=function, rotation_radians=1)
     noise_func.fBm(octaves, lacunarity=1.5, persistence=0.75, fBm_bias_function=function)
-    noise_func.fake_fBm(Hurst, 0, sp.sqrt(variance), seed)
+    noise_func.add_fBm(Hurst, 0, sp.sqrt(variance), seed)
 
     noise_func.unlerp_noise(-1000, 1000)
 
-    Nmp = noise_func.test_GradientMap().get()
+    Nmp = noise_func.get_NoiseMap().get()
     Gmp = noise_func.gradient_Magnitude_Map().get()
 
     plt.imshow(Nmp, extent=(start_x, stop_x, start_y, stop_y), origin="lower", cmap="viridis")
     #plt.colorbar(label="f(x, y)")
     plt.title(f'fBm (Hurst = {Hurst:.2f}) Simplex Noise Map')
+
+def fBm_diffusion_wrapper(seed, function, alpha, diffusivity, time, octaves=0, allow_light=True):
+    res = 2             # Resolution. Heavily impacts performance
+    freq = 800
+    start_x = -500      # Graph size
+    stop_x = 500
+    start_y = -500
+    stop_y = 500
+    amplitude = 100
+
+    area = (stop_x - start_x) * (stop_y - start_y)
+    resolution = int(area ** 0.5) * int(res)
+
+    noise_func = Simplex_Noise(1 / freq, amplitude, start_x, stop_x, start_y, stop_y, resolution, seed, function=function, rotation_radians=1)
+    noise_func.fBm(octaves, lacunarity=1.5, persistence=0.75, fBm_bias_function=function)
+    noise_func.fBm_diffusion(alpha, diffusivity, time)
+
+    noise_func.unlerp_noise(-1000, 1000)
+
+    Nmp = noise_func.get_NoiseMap().get()
+    Gmp = noise_func.gradient_Magnitude_Map().get()
+
+    plt.imshow(Nmp, extent=(start_x, stop_x, start_y, stop_y), origin="lower", cmap="viridis")
+    #plt.colorbar(label="f(x, y)")
+    plt.title(f'fBm diffusion (Alpha = {alpha:.2f}) Simplex Noise Map')
 
     if allow_light:
         lighting_vector = [1, 1, 1]
@@ -842,7 +896,7 @@ if __name__ == "__main__":
 
     seed = 1036                      # The RNG seed for noise generation
     octaves = 15                   # The number of sublayers called in the noise function
-    bias_function = sp.sin(x**3 - 5 * x**2 + x) # sp.sin(x**3 - 5 * x**2 + x)           # Can be any Sympy compatible differentiable function in terms of x
+    bias_function = sp.sin(x**3 - 5 * x**2 + x) #(1 / (x**2 + 0.0001)) # sp.sin(x**3 - 5 * x**2 + x)           # Can be any Sympy compatible differentiable function in terms of x
                                     # Billowed noise: sp.sqrt(x**2 + 0.000001)
                                     # Ridged noise: sp.sqrt(x**2 + 0.000001) * -1
                                     # Something cool: sp.sin(x**3 - 5 * x**2 + x)
@@ -850,14 +904,14 @@ if __name__ == "__main__":
 
     """<<--------------------------------------------------->>"""
 
-    H = 0.1
+    H = 1
     variance = 40**2
 
     # Extra values for the more complicated wrapper. Explanation found in wrapper documentation. To disable lighting engine, set light vector to [0, 0, 0].
 
     frequency = 800
 
-    fBm_bias_func = sp.sin(x**3 - 5 * x**2 + x)  #sp.sqrt(x**2 + 0.000001)
+    fBm_bias_func = sp.sin(x**3 - 5 * x**2 + x) #(1 / (x**2 + 0.0001))  #sp.sqrt(x**2 + 0.000001)
     FM = sp.I * sp.E ** x   #(sp.sqrt(5) + sp.sqrt(5) * sp.I) / (5 * sp.I) #sp.sin(x) - (sp.cos(2*x))
     R_func = ((x + y)**2 - 10)   # (sp.sin((x+1)**2 + (y+1)**2) * sp.I) ** 4
     iterations = 5
@@ -877,10 +931,13 @@ if __name__ == "__main__":
 
 simple = False       # Toggles simple wrapper vs complex wrapper, so they don't need to be separately commented out everytime you want to switch.
 fake_fBm = False
+fBm_diffusion = False
 
 if fake_fBm == True:
-    fake_fBm_wrapper(seed, bias_function, H, variance, octaves, True)
+    add_fBm_wrapper(seed, bias_function, H, variance, octaves, True)
     #fake_fBm_wrapper(seed, bias_function, H, variance, octaves, False)
+if fBm_diffusion == True:
+    fBm_diffusion_wrapper(seed, bias_function, -10, 0.00001, 0.00001, octaves, True)
 elif simple == True:
     Simple_Wrapper(seed, bias_function, octaves, lighting)
 else:
